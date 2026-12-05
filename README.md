@@ -77,3 +77,12 @@ HOST=0.0.0.0 python3 -m coursepay.app   # 允许外部访问
 ```bash
 PYTHONPATH=. python3 -m unittest discover -s tests -v
 ```
+
+## 离线补助发放与县级对账（subsidy）
+
+在课酬结算之上另有一套独立持久化的离线补助子系统：县财务开立补助项目并登记已关账
+原课酬单的报销上限，学校财务用**每项目每校一份的独立本地账本**断网办理拨款接收、
+分次报销、校间转拨与交回，凭证以 JSON 文件离线交接，县端支持乱序/缺件凭证的
+定点对账、待核保留、冲突拒收与按原拨款追查流向。金额均为整数分，无真实支付。
+
+详见 [SUBSIDY.md](SUBSIDY.md)，测试见 `tests/test_subsidy_*.py`。
