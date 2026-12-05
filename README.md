@@ -159,3 +159,108 @@ curl -s localhost:8080/clearing/slips/ST-0001/balance
 定点对账、待核保留、冲突拒收与按原拨款追查流向。金额均为整数分，无真实支付。
 
 详见 [SUBSIDY.md](SUBSIDY.md)，测试见 `tests/test_subsidy_*.py`。
+
+## 县教务整日行程与交通端订座（itinerary / transit）
+
+乡村学校的巡回课程排定后，教师靠县里的多站班车赶场。本功能由**两个独立进程**
+组成，两端各自持久化、通过 JSON HTTP 交接：
+
+| 角色 | 入口 | 存储 |
+| --- | --- | --- |
+| 教务端（coursepay 主服务内） | `python -m coursepay.app 8080 data/coursepay.db http://127.0.0.1:8095` | 课酬库内的 `itinerary_*` 表 |
+| 交通端 | `python -m coursepay.transit.server 8095 data/transit.db` | **独立** SQLite 库 |
+
+教务给出已有教师、各人的出发/返回地点及时间限制、以及按学校和时间排好的课堂；
+系统为这一天的全部教师找到能准时到课的行程，在交通端**原子订到所有座位**后发布。
+课表是已排定的输入：本功能不生成借调、上课事实或课酬单。
+
+### 交通端规则
+
+- 每班车登记按顺序停靠的学校、各站到发时间与座位数（`POST /routes`）。
+- 一次乘车占用同一班车从上车站到下车站经过的**每一段**一个座位；前一位乘客
+  下车后同座在后续区段可以继续使用（按区段核算，绝不超售）。
+- 交通端直接接受/取消普通乘车预订（`POST /bookings`、`POST /bookings/{id}/cancel`），
+  普通预订与教师行程共用同一套余位。
+- 成组订座（`POST /group-bookings`）要么全部成功要么全部失败；可带
+  `supersedes` 原子换掉一个旧座位组——旧组座位在核算时视为已释放，成功即取消
+  旧组、只保留新组座位，失败则旧组原样可用。
+- 所有写操作带 `op_id`：同号同内容重送返回原结果，改内容重用报
+  `409 OP_ID_REUSED`；被拒绝的写不入日志，可同号重试。
+
+### 教务端规则
+
+- 只处理**发车前安排的单日**业务：出发/返回/课堂时间都必须落在同一 `date` 内。
+- 教师可以候车和换乘；换乘须在同一校且来得及赶上下班车；到站与下一项开始
+  时间相等即可衔接；同校连续安排原地等候（零乘车段）；乘车不占用授课时间。
+- 行程必须覆盖提交的全部教师，教师之间共用交通端的实际余位（普通预订照常
+  竞争）。无法满足时返回 `422 NO_FEASIBLE_ITINERARY`；规划后座位被并发预订
+  抢占时返回 `409 SEAT_CONFLICT`。
+- 换程（`POST /itinerary/replans`）须指定当前已发布的方案 `base_plan_id`，
+  整组教师一次换成同一天的新课表与新行程：原方案座位计入本次换程可用余位，
+  成功后原方案转为 superseded，确定失败时原行程仍可乘坐。
+- 每个发布/换程操作带 `op_id`，状态机为 `booking → published | failed`。
+  行程方案在呼叫交通端**之前**落库，交通端操作号由教务操作号确定性派生；
+  两端都可能重启、交通端可能已办妥而答复丢失——用**原操作号**重试即可查清
+  并完成同一次发布或换程（交通端幂等返回原结果，不会重复订座）。
+  结果未明时 `GET /itinerary/days/{date}` 显示 `processing`，并暂停当日其他
+  发布或换程（`409 PLAN_PENDING`）；恢复通信后重试得到最终结果，
+  当前行程与实际订座一致。
+
+### 接口
+
+教务端（coursepay 主服务，与课酬/抵销接口并列）：
+
+```
+POST /itinerary/plans            发布整日行程 {"op_id","date","teachers":[{teacher,
+                                 origin:{school,ready_at},destination:{school,latest_arrival},
+                                 classes:[{school,start,end}]}]}
+POST /itinerary/replans          换程 {"op_id","date","base_plan_id","teachers":[...]}
+GET  /itinerary/days/{date}      当日状态：none|processing|published、当前方案、操作历史
+GET  /itinerary/plans/{plan_id}  方案明细（班次、上下车站、课堂时间、订座号）
+GET  /itinerary/ops/{op_id}      操作状态（处理中/已发布/已失败及原因）
+```
+
+交通端（独立进程）：
+
+```
+POST /routes                     登记班车 {"route_id","date","seats","stops":[{school,arrive?,depart?}]}
+GET  /routes[?date=]             班车列表；GET /routes/{id} 含各区段余位与在订名单
+POST /bookings                   普通乘车预订 {"op_id","route_id","from_seq"|"from_school",
+                                 "to_seq"|"to_school","seats"?,"passenger"?}
+POST /bookings/{id}/cancel       取消普通预订 {"op_id"}
+GET  /bookings[?route_id=&grp=&status=&date=]   预订查询
+POST /group-bookings             原子成组订座 {"op_id","group","legs":[...],"supersedes"?}
+GET  /group-bookings/{group}     组内预订
+POST /group-bookings/{group}/cancel   整组取消 {"op_id"}
+```
+
+### 命令行示例
+
+```bash
+python3 -m coursepay.transit.server 8095 data/transit.db &
+TRANSIT_URL=http://127.0.0.1:8095 python3 -m coursepay.app 8080 data/coursepay.db &
+# 交通端登记班车
+curl -s localhost:8095/routes -H 'Content-Type: application/json' -d '{
+  "route_id":"R1","date":"2026-12-08","seats":2,
+  "stops":[{"school":"A","depart":"2026-12-08T07:00"},
+           {"school":"B","arrive":"2026-12-08T07:45"}]}'
+# 教务端发布整日行程（教师 T1 须已在 coursepay 注册）
+curl -s localhost:8080/itinerary/plans -H 'Content-Type: application/json' -d '{
+  "op_id":"pub-1","date":"2026-12-08",
+  "teachers":[{"teacher":"T1",
+    "origin":{"school":"A","ready_at":"2026-12-08T06:30"},
+    "destination":{"school":"A","latest_arrival":"2026-12-08T18:00"},
+    "classes":[{"school":"B","start":"2026-12-08T08:30","end":"2026-12-08T10:00"}]}]}'
+# 换成同一天的新课表与行程
+curl -s localhost:8080/itinerary/replans -H 'Content-Type: application/json' -d '{
+  "op_id":"re-1","date":"2026-12-08","base_plan_id":"PL-0001","teachers":[...]}'
+# 查询当日状态（处理中/已发布）
+curl -s localhost:8080/itinerary/days/2026-12-08
+```
+
+测试（全部可复跑，含两端并发、崩溃恢复与丢答复场景）：
+
+```bash
+PYTHONPATH=. python3 -m unittest discover -s tests -v
+# 仅本功能：tests/test_transit.py tests/test_itinerary.py tests/test_itinerary_http.py
+```

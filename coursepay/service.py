@@ -40,10 +40,12 @@ def now():
 
 
 class Service:
-    def __init__(self, db):
+    def __init__(self, db, transit_url=None):
         self.db = db
         from .clearing import ClearingService
         self.clearing = ClearingService(db)
+        from .itinerary import ItineraryService
+        self.itinerary = ItineraryService(db, transit_url=transit_url)
 
     # ----------------------------------------------------------- slip parts
     @staticmethod

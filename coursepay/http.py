@@ -80,7 +80,11 @@ class Handler(BaseHTTPRequestHandler):
                     payload = getattr(e, "payload", None)
                     self._send(409, payload if payload is not None else {"error": str(e)})
                 except SettlementError as e:
-                    self._send(getattr(e, "status", 400), {"error": str(e)})
+                    payload = {"error": str(e)}
+                    code = getattr(e, "code", None)
+                    if code:
+                        payload["code"] = code
+                    self._send(getattr(e, "status", 400), payload)
                 except ValueError as e:
                     self._send(400, {"error": str(e)})
                 except Exception:
@@ -100,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(host, port, service: Service):
-    from . import clearing_http  # noqa: F401  (registers the clearing routes)
+    from . import clearing_http, itinerary_http  # noqa: F401  (register routes)
     handler = type("BoundHandler", (Handler,), {"service": service})
     httpd = ThreadingHTTPServer((host, port), handler)
     return httpd

@@ -234,3 +234,52 @@ CREATE TABLE IF NOT EXISTS op_log (
     result       TEXT NOT NULL,
     created_at   TEXT NOT NULL
 );
+
+-- ===================================================================
+-- County day-trip itineraries (教务整日行程)
+-- ===================================================================
+
+-- One publish/re-plan operation.  Status machine: booking → published|failed.
+-- 'booking' means the outcome is unknown (处理中): the computed legs and the
+-- deterministically derived transit op_id are stored before the transit call,
+-- so a retry with the same op_id re-issues the identical transit operation
+-- and finishes the same publish/re-plan after any crash.
+CREATE TABLE IF NOT EXISTS itinerary_ops (
+    op_id            TEXT PRIMARY KEY,
+    date             TEXT NOT NULL,
+    kind             TEXT NOT NULL,          -- publish | replan
+    request_hash     TEXT NOT NULL,
+    request_json     TEXT NOT NULL,
+    status           TEXT NOT NULL,          -- booking | published | failed
+    plan_id          TEXT,
+    group_id         TEXT,
+    transit_op_id    TEXT,
+    supersedes_group TEXT,
+    legs_json        TEXT,                   -- computed legs; NULL until planned
+    result_json      TEXT,                   -- final body once published
+    error_code       TEXT,
+    error_json       TEXT,                   -- failure payload once failed
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_itinerary_ops_date ON itinerary_ops(date, status);
+
+-- One computed day plan.  At most one plan per date is 'published'; a re-plan
+-- atomically supersedes it.  'booking' plans become 'published' or 'failed'
+-- together with their operation.
+CREATE TABLE IF NOT EXISTS itinerary_plans (
+    id           TEXT PRIMARY KEY,         -- PL-0001
+    date         TEXT NOT NULL,
+    op_id        TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    status       TEXT NOT NULL,            -- booking | published | failed | superseded
+    base_plan_id TEXT,
+    group_id     TEXT,
+    plan_json    TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    published_at TEXT,
+    superseded_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_itinerary_plans_date ON itinerary_plans(date, status);
