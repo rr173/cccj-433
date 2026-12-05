@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import traceback
@@ -49,13 +50,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _dispatch(self, method):
-        path = self.path.split("?", 1)[0].rstrip("/") or "/"
+        raw_path = self.path
+        if "?" in raw_path:
+            path, qs = raw_path.split("?", 1)
+            from urllib.parse import parse_qs
+            query = {k: v[-1] for k, v in parse_qs(qs).items()}
+        else:
+            path, query = raw_path, {}
+        path = path.rstrip("/") or "/"
         for m, rx, fn in ROUTES:
             match = rx.match(path)
             if match and m == method:
                 try:
                     body = self._body() if method != "GET" else {}
-                    result = fn(self.service, body, **match.groupdict())
+                    kwargs = match.groupdict()
+                    if "query" in inspect.signature(fn).parameters:
+                        kwargs["query"] = query
+                    result = fn(self.service, body, **kwargs)
                     if result is None:
                         result = {}
                     status = 200
@@ -66,7 +77,8 @@ class Handler(BaseHTTPRequestHandler):
                 except NotFound as e:
                     self._send(404, {"error": str(e)})
                 except Conflict as e:
-                    self._send(409, {"error": str(e)})
+                    payload = getattr(e, "payload", None)
+                    self._send(409, payload if payload is not None else {"error": str(e)})
                 except SettlementError as e:
                     self._send(getattr(e, "status", 400), {"error": str(e)})
                 except ValueError as e:
@@ -88,6 +100,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(host, port, service: Service):
+    from . import clearing_http  # noqa: F401  (registers the clearing routes)
     handler = type("BoundHandler", (Handler,), {"service": service})
     httpd = ThreadingHTTPServer((host, port), handler)
     return httpd

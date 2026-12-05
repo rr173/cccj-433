@@ -8,6 +8,7 @@ import sys
 from .db import Database
 from .http import make_server
 from .service import Service
+from .clearing import ClearingService
 
 
 def main(argv):
@@ -16,6 +17,7 @@ def main(argv):
     host = os.environ.get("HOST", "127.0.0.1")
     db = Database(db_path)
     service = Service(db)
+    service.clearing = ClearingService(db)
     httpd = make_server(host, port, service)
     print(f"listening on http://{host}:{port} db={os.path.abspath(db_path)}", flush=True)
     try:

@@ -42,6 +42,8 @@ def now():
 class Service:
     def __init__(self, db):
         self.db = db
+        from .clearing import ClearingService
+        self.clearing = ClearingService(db)
 
     # ----------------------------------------------------------- slip parts
     @staticmethod

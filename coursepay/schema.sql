@@ -158,3 +158,79 @@ CREATE TABLE IF NOT EXISTS disputes (
     detail       TEXT NOT NULL,
     created_at   TEXT NOT NULL
 );
+
+-- ===================================================================
+-- Clearing: simulated remittances and multi-school offset (netting)
+-- ===================================================================
+
+-- A partial or full remittance registered by the finance office against one
+-- closed debt slip.  The amount is held (in_flight) until a bank receipt gives
+-- the single final result: success reduces the slip balance, failure releases
+-- the hold.  Amounts are positive integer cents.
+CREATE TABLE IF NOT EXISTS remittances (
+    id           TEXT PRIMARY KEY,
+    slip_id      TEXT NOT NULL REFERENCES slips(id),
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    status       TEXT NOT NULL,          -- in_flight | succeeded | failed
+    created_at   TEXT NOT NULL
+);
+
+-- Bank receipts keyed by remittance id: the PRIMARY KEY enforces that one
+-- remittance can ever carry a single final result.
+CREATE TABLE IF NOT EXISTS remittance_receipts (
+    remittance_id TEXT PRIMARY KEY REFERENCES remittances(id),
+    result        TEXT NOT NULL CHECK (result IN ('succeeded','failed')),
+    detail        TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL
+);
+
+-- A multilateral offset proposal.  It stays a draft while schools confirm;
+-- posting books offset_entries atomically.  A rejected post leaves the plan
+-- in draft so the finance office can open a fresh plan.
+CREATE TABLE IF NOT EXISTS offset_plans (
+    id          TEXT PRIMARY KEY,
+    status      TEXT NOT NULL,           -- draft | posted
+    total_cents INTEGER NOT NULL,
+    detail_hash TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    posted_at   TEXT
+);
+
+-- One proposed per-slip offset.  Zero-amount lines are kept so the stored
+-- detail matches the submitted, prioritised slip list exactly.
+CREATE TABLE IF NOT EXISTS offset_lines (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id      TEXT NOT NULL REFERENCES offset_plans(id),
+    slip_id      TEXT NOT NULL REFERENCES slips(id),
+    position     INTEGER NOT NULL,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    UNIQUE (plan_id, slip_id)
+);
+
+-- School consents against one fixed plan detail.
+CREATE TABLE IF NOT EXISTS offset_confirmations (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id    TEXT NOT NULL REFERENCES offset_plans(id),
+    school     TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (plan_id, school)
+);
+
+-- Booked offsets, immutable once posted.  Every cent offset lands here once.
+CREATE TABLE IF NOT EXISTS offset_entries (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id      TEXT NOT NULL REFERENCES offset_plans(id),
+    slip_id      TEXT NOT NULL REFERENCES slips(id),
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_offset_entries_slip ON offset_entries(slip_id);
+
+-- Caller idempotency log for every clearing write.  Repeating an op_id with
+-- the same request returns the original result; a changed body is rejected.
+CREATE TABLE IF NOT EXISTS op_log (
+    op_id        TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL,
+    result       TEXT NOT NULL,
+    created_at   TEXT NOT NULL
+);
